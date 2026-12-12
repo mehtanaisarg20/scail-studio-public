@@ -30,6 +30,9 @@
 /studio.sqlite3
 /pc/studio.sqlite3
 /pc/data/
+/pc/runtime-config.json
+/local-data/
+/pc/runtime-config.json.tmp
 /pc/uploads/
 /pc/results/
 /pc/media/

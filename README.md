@@ -1,41 +1,54 @@
 # SCAIL Studio
 
-SCAIL Studio is an Android controller and Windows companion for local video-person replacement workflows. The Android app manages projects, media transfer, person-mask review, render jobs, and results. The companion connects those projects to locally installed processing tools.
+SCAIL Studio is an Android controller and Windows companion for local video-person replacement. The companion uses an existing Wan2GP installation and its models; Android handles project setup, uploads, masking review, render jobs, and results.
 
-This repository contains application source and tests. It does **not** contain model weights, user media, generated videos, APKs, the companion database, or pairing credentials.
+## One-time setup on Windows
 
-## Repository layout
+1. Clone this repository and open PowerShell in its folder.
+2. Run `install.bat` (or `powershell -ExecutionPolicy Bypass -File .\setup.ps1`).
+3. If setup does not find your installation automatically, paste the path to your existing `wan2gp.exe`, `wgp.py`, or Wan2GP folder. You may optionally link `ComfyUI.exe` or a ComfyUI folder too.
+4. Setup reuses Wan2GP's Python environment and model directory, discovers FFmpeg, writes a private local configuration, and starts the companion. It does not download model weights or create another Python environment.
+5. If Tailscale is installed and signed in, setup safely configures HTTPS access without replacing a different existing Tailscale Serve route. Otherwise use the displayed LAN URL while the phone and PC share Wi-Fi.
+6. In SCAIL Studio on the phone, open **Connect** and enter the displayed Mobile companion URL and the pairing token from the displayed file path.
 
-- `app/` — Android application and Android tests.
-- `pc/` — Windows companion API, render/mask integration, and Python tests.
-- `gradle/` — Gradle wrapper configuration and dependency catalog.
+For automated setup, inspect the PC first and run `./setup.ps1 -Auto`; specify `-Wan2GPPath` (and optionally `-ComfyUIPath`) when auto-detection finds multiple installs. `./setup.ps1 -DetectOnly` reports detected installs without changing files. `./install.bat -NoStart` saves configuration without starting/restarting the companion.
 
-## Build and test
+## Give Codex this repository
 
-The Android project uses Java 17, Android SDK 36, and the included Gradle wrapper:
+Use this prompt after opening the repository in Codex:
+
+[Personal setup prompt removed]
+
+## Runtime roles
+
+- **Wan2GP** is required for SCAIL video generation and SAM3 tracking.
+- **ComfyUI** is optional. The setup stores a link to an existing install when supplied; it does not start ComfyUI or treat it as a Wan2GP replacement.
+- FFmpeg and ffprobe are discovered from the existing install or `PATH`.
+- FaceForge and upscaling remain optional integrations and are linked only when already present.
+
+Local paths live in ignored `pc/runtime-config.json`; `pc/runtime-config.example.json` documents its shape. Default new-clone data lives under `local-data/`. Existing SCAIL data is reused when setup finds its database, and setup lets you provide `-DataPath` to preserve a nonstandard data location.
+
+## Development
+
+Use the existing Java 17 and Android SDK installation:
 
 ```powershell
 ./gradlew.bat testDebugUnitTest
 ./gradlew.bat assembleDebug
 ```
 
-Android instrumentation tests require a configured emulator or device:
+Instrumented tests require a configured emulator/device:
 
 ```powershell
 ./gradlew.bat connectedDebugAndroidTest
 ```
 
-The companion is designed to run on Windows alongside an existing Wan2GP installation and its compatible Python environment. It uses local processing dependencies and model files rather than downloading them from this repository. Run the focused companion tests with that environment's Python and `pytest`; the companion's runtime and model dependencies are specific to the workstation setup.
+The companion reuses the selected Wan2GP Python environment. `setup.ps1` checks only the modules used by the companion, installs only missing small runtime packages without dependency upgrades, and refuses to install/replace PyTorch. For focused backend checks, activate that selected Python and run `python -m unittest discover -s pc -p 'test_*.py'`.
 
-The checked-in Windows launch scripts currently reflect the original workstation layout. Review and adapt local paths before running a clone on another PC. Do not commit those local paths' credentials, model files, generated media, or runtime database.
+## Privacy and external assets
 
-## Security and privacy
-
-- Keep pairing tokens, API keys, signing keys, passwords, local databases, and `.env` files out of Git.
-- Use environment variables or an ignored local configuration file for credentials. Commit only placeholder examples such as `.env.example`.
-- Keep personal source clips, references, masks, and generated results local. Git is not a media catalog or backup for large binary outputs.
-- See [SECURITY.md](SECURITY.md) for reporting a security issue.
+Runtime configuration, pairing token, databases, user media, model files, generated outputs, APKs, and credentials are excluded from Git. See [SECURITY.md](SECURITY.md) for reporting a security issue. External runtimes and models remain governed by their own upstream licenses; see [`runtime-assets.json`](runtime-assets.json).
 
 ## License
 
-No license is provided yet. Until the project owner adds one, standard copyright applies and reuse or redistribution is not granted by this repository.
+No license is provided for this repository yet. Standard copyright applies; upstream components retain their own licenses.

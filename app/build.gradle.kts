@@ -11,8 +11,8 @@ android {
     applicationId = "com.scailstudio.app"
     minSdk = 24
     targetSdk = 35
-    versionCode = 72
-    versionName = "1.9.62-companion-restart"
+    versionCode = 73
+    versionName = "1.9.63-runtime-setup"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

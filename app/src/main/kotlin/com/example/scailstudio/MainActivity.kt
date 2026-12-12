@@ -290,8 +290,10 @@ private data class TapPoint(val frame: Int, val x: Float, val y: Float, val incl
 }
 
 internal object StudioApi {
-  private const val TAILNET_HOST = "example.invalid"
-  private const val TAILNET_IPV4 = "192.0.2.1"
+  // Compatibility fallback for the original workstation only. New installations
+  // use the setup-generated Tailscale DNS URL and ordinary certificate validation.
+  private const val LEGACY_TAILNET_HOST = "example.invalid"
+  private const val LEGACY_TAILNET_IPV4 = "192.0.2.1"
   private data class RawHttpResponse(val status: Int, val headers: Map<String,String>, val body: ByteArray)
 
   private fun responseError(code:Int,bytes:ByteArray):IllegalStateException {
@@ -352,7 +354,7 @@ internal object StudioApi {
     val host=parsed.host ?: throw IllegalStateException("Tailscale HTTPS address has no hostname")
     val port=parsed.port.takeIf{it>0} ?: 443
     val raw=Socket()
-    raw.connect(InetSocketAddress(TAILNET_IPV4,port),15000)
+    raw.connect(InetSocketAddress(LEGACY_TAILNET_IPV4,port),15000)
     val tls=(SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw,host,port,true) as SSLSocket
     try {
       val sslParameters: SSLParameters=tls.sslParameters
@@ -401,7 +403,7 @@ internal object StudioApi {
       }
     } catch(e:UnknownHostException) {
       val parsed=Uri.parse(base.trim().trimEnd('/'))
-      if(!parsed.scheme.equals("https",true) || !parsed.host.equals(TAILNET_HOST,true) || parsed.port<=0)throw e
+      if(!parsed.scheme.equals("https",true) || !parsed.host.equals(LEGACY_TAILNET_HOST,true) || parsed.port<=0)throw e
       val response=requestViaTailnetIp(base,route,token,method,body,contentType,extra)
       if(response.status !in 200..299)throw responseError(response.status,response.body)
       return response.body
@@ -514,7 +516,7 @@ internal object StudioApi {
       }
     } catch(e:UnknownHostException) {
       val parsed=Uri.parse(base.trim().trimEnd('/'))
-      if(!parsed.scheme.equals("https",true)||!parsed.host.equals(TAILNET_HOST,true)||parsed.port<=0)throw e
+      if(!parsed.scheme.equals("https",true)||!parsed.host.equals(LEGACY_TAILNET_HOST,true)||parsed.port<=0)throw e
       var offset=if(target.isFile)target.length() else 0L
       val chunkSize=8*1024*1024
       while(true) {
@@ -580,7 +582,7 @@ private fun SCAILStudioApp() {
     prefs.edit().putBoolean("notificationPermissionPrompted",true).putBoolean("notificationPermissionDenied",!granted).apply()
     notificationsDenied = !granted
   }
-  var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "https://example.invalid:8443") ?: "") }
+  var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "") ?: "") }
   var token by remember { mutableStateOf(TokenVault.decrypt(prefs.getString("tokenCipher", "") ?: "")) }
   var tab by remember { mutableIntStateOf(0) }
   var clipCatalogItems by remember { mutableStateOf(listOf<JSONObject>()) }
@@ -2958,8 +2960,8 @@ private fun SCAILStudioApp() {
   if(showConnection) AlertDialog(
     onDismissRequest={showConnection=false},title={Text("PC connection")},
     text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-      Text("Use the private Tailscale HTTPS address or your local Wi-Fi address. Pairing token is in G:\\SCAILStudio\\pairing-token.txt.")
-      OutlinedTextField(endpoint,{endpoint=it},label={Text("Companion URL")},singleLine=true)
+      Text("On the PC, run install.bat in the SCAIL Studio folder. Copy the Mobile companion URL and pairing token path it prints. For Tailscale, use the HTTPS URL; on the same Wi-Fi, use a local Wi-Fi URL.")
+      OutlinedTextField(endpoint,{endpoint=it},label={Text("Mobile companion URL from PC setup")},singleLine=true)
       OutlinedTextField(token,{token=it},label={Text("Pairing token")},singleLine=true)
       Text("Background connection: ${prefs.getString("backgroundConnectionState","stopped")}. SCAIL keeps a visible Android notification and retries while minimized.",style=MaterialTheme.typography.bodySmall)
       if(companionRestartMessage.isNotBlank()) Text(companionRestartMessage,style=MaterialTheme.typography.bodySmall,color=if(companionRestarting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)

@@ -8,7 +8,7 @@ import socket
 import subprocess
 import time
 
-ROOT = Path(r"G:\SCAILStudio")
+ROOT = Path(__file__).resolve().parents[1]
 PORT_FILE = ROOT / "companion-port.txt"
 LOCK_FILE = ROOT / "companion.lock"
 RUN_BAT = ROOT / "run.bat"

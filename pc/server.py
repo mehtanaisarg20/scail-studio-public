@@ -30,28 +30,30 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
+from pc.runtime_config import load_runtime_config
 from troubleshooting import recovery_for
 from media_vault import decrypt_bytes, decrypt_file, encrypt_bytes, encrypt_file, is_encrypted
 
-ROOT = Path(r"G:\SCAILStudio")
-DATA = Path(r"G:\APks\SCAILStudio")
+RUNTIME_CONFIG = load_runtime_config()
+ROOT = RUNTIME_CONFIG["studioRoot"]
+DATA = RUNTIME_CONFIG["dataRoot"]
 LOGS = DATA / "logs"
 DB = DATA / "studio.sqlite3"
-TEST_APK = DATA / "SCAIL-Studio-v1.9.62-companion-restart.apk"
+TEST_APK = DATA / "SCAIL-Studio-v1.9.63-runtime-setup.apk"
 TEST_APK_DOWNLOAD_TOKEN = DATA / "test-candidate" / "download-id.txt"
 DELIVERY_ROOT = DATA / "My Videos"
 PRIVATE_MEDIA_WORK = DATA / "private-work"
 TOKEN_FILE = ROOT / "pairing-token.txt"
-WANGP = Path(r"G:\Wan2GP")
-FFMPEG = Path(r"G:\FaceForge\ffmpeg\bin\ffmpeg.exe")
-FFPROBE = Path(r"G:\FaceForge\ffmpeg\bin\ffprobe.exe")
-FACEFORGE = "http://127.0.0.1:8777"
-FACEFORGE_BRIDGE_ROOT = Path(r"G:\FaceForgeBridge")
-FACEFORGE_PRIVATE_SCANS = Path(r"G:\FaceForgeBridge\private-face-scans")
-FACEFORGE_MODELS = Path(r"G:\FaceForge\models\reactor\faces")
-UPSCALE_ROOT = Path(r"G:\softwares\Codex StyleGan\aiupscaler-next-experiment")
-UPSCALE_PY = UPSCALE_ROOT / "venv/Scripts/python.exe"
-UPSCALE_WORKER = Path(r"G:\FaceForgeBridge\worker_upscale_video.py")
+WANGP = RUNTIME_CONFIG["wan2gpRoot"]
+FFMPEG = RUNTIME_CONFIG["ffmpeg"]
+FFPROBE = RUNTIME_CONFIG["ffprobe"]
+FACEFORGE = RUNTIME_CONFIG["faceForgeUrl"]
+FACEFORGE_BRIDGE_ROOT = RUNTIME_CONFIG["faceForgeBridgeRoot"]
+FACEFORGE_PRIVATE_SCANS = RUNTIME_CONFIG["faceForgePrivateScans"]
+FACEFORGE_MODELS = RUNTIME_CONFIG["faceForgeModels"]
+UPSCALE_ROOT = RUNTIME_CONFIG["upscaleRoot"]
+UPSCALE_PY = RUNTIME_CONFIG["upscalePython"]
+UPSCALE_WORKER = RUNTIME_CONFIG["upscaleWorker"]
 DATA.mkdir(parents=True, exist_ok=True)
 LOGS.mkdir(parents=True, exist_ok=True)
 for p in (ROOT, DATA):
@@ -1400,7 +1402,7 @@ def wan_generation_lock(client: str | None = None, job_id: str | None = None, op
 
 class _SharedWanGenerationLease:
     """Use the same Windows byte-range lease as Hermes SAM3 discovery."""
-    lease_path = Path(r"G:\APks\Wan2GP\Completion_20261024\ledger\gpu_exclusive.lock")
+    lease_path = RUNTIME_CONFIG["gpuLeasePath"] or (DATA / "gpu_exclusive.lock")
 
     def __init__(self, local_lock, client: str | None = None, job_id: str | None = None, operation: str = "SCAIL Studio GPU job"):
         self.local_lock=local_lock
@@ -3271,7 +3273,7 @@ def run_face_and_upscale(job_id: str, project_id: str, face_model: str | None, s
                 or not secrets.compare_digest(file_hash(descriptor),str(args.get("_scanDescriptorSha256") or ""))):
             raise RuntimeError("The selected face scan is missing or changed. Detect faces again and choose the person before applying FaceForge.")
         if face_model:
-            model_path=Path(r"G:\FaceForge\models\reactor\faces")/face_model
+            model_path=FACEFORGE_MODELS/face_model
             if not model_path.is_file(): raise RuntimeError("The selected FaceForge identity disappeared from its saved-face library; refresh the list and choose again")
             face_model_sha256=file_hash(model_path)
         event(job_id,"faceforge",.05,"Submitting all detected female faces to FaceForge PerformanceLab" if all_female else "Submitting selected target track to FaceForge PerformanceLab")
@@ -3917,7 +3919,7 @@ def health(x_scail_token: str | None=Header(default=None)):
     with db() as conn:
         active=conn.execute("SELECT id,kind,stage,status FROM jobs WHERE status IN ('running','interrupted') ORDER BY started DESC LIMIT 1").fetchone()
         queued=int(conn.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0])
-    return {"ok":True,"service":"SCAIL Studio Companion","version":"1.0.0","tailnet":"example.invalid:8443","wan2gp":(WANGP/"shared/api.py").is_file(),"qwen":(WANGP/"reference_studio/bridge.py").is_file(),"faceForge":(Path(r"G:\FaceForgeBridge\server.py")).is_file(),"upscaler":UPSCALE_WORKER.is_file(),"gpuBusy":active is not None,"activeJob":dict(active) if active else None,"queuedJobs":queued}
+    return {"ok":True,"service":"SCAIL Studio Companion","version":"1.0.0","processId":os.getpid(),"tailnet":RUNTIME_CONFIG["tailnetUrl"],"wan2gp":(WANGP/"shared/api.py").is_file(),"qwen":(WANGP/"reference_studio/bridge.py").is_file(),"comfyUiLinked":bool(RUNTIME_CONFIG["comfyUiRoot"] and ((RUNTIME_CONFIG["comfyUiRoot"]/"main.py").is_file() or (RUNTIME_CONFIG["comfyUiExecutable"] and RUNTIME_CONFIG["comfyUiExecutable"].is_file()))),"faceForge":(FACEFORGE_BRIDGE_ROOT/"server.py").is_file(),"upscaler":UPSCALE_WORKER.is_file(),"gpuBusy":active is not None,"activeJob":dict(active) if active else None,"queuedJobs":queued}
 
 
 @app.get("/test-download/{download_id}.apk")
@@ -3952,7 +3954,7 @@ def capabilities(x_scail_token: str | None=Header(default=None)):
     except Exception as exc:
         with _faceforge_start_lock:
             if _faceforge_start_state.get("state")=="starting" and _faceforge_start_process is not None and _faceforge_start_process.poll() is not None:
-                _faceforge_start_state.update(state="failed",message=f"FaceForge Bridge stopped during startup (exit {_faceforge_start_process.returncode}). Check G:\\APks\\SCAILStudio\\logs\\faceforge-bridge.stderr.log.")
+                _faceforge_start_state.update(state="failed",message=f"FaceForge Bridge stopped during startup (exit {_faceforge_start_process.returncode}). Check {LOGS / 'faceforge-bridge.stderr.log'}.")
                 bridge_state="attention";bridge_message=str(_faceforge_start_state["message"])
             elif _faceforge_start_state.get("state")=="starting": bridge_state="starting";bridge_message="FaceForge Bridge is starting. This screen will update automatically."
             elif _faceforge_start_state.get("state")=="failed": bridge_state="attention";bridge_message=str(_faceforge_start_state.get("message") or exc)
@@ -3988,7 +3990,7 @@ def start_faceforge_bridge(x_scail_token: str | None=Header(default=None)):
         except Exception: pass
         python=FACEFORGE_BRIDGE_ROOT/"venv/Scripts/python.exe";script=FACEFORGE_BRIDGE_ROOT/"server.py"
         if not python.is_file() or not script.is_file():
-            _faceforge_start_state.update(state="failed",message="FaceForge Bridge runtime is missing. On the PC, restore G:\\FaceForgeBridge\\venv and server.py.")
+            _faceforge_start_state.update(state="failed",message=f"FaceForge Bridge runtime is missing. Re-link its existing folder in pc/runtime-config.json (currently: {FACEFORGE_BRIDGE_ROOT}).")
             raise HTTPException(503,_faceforge_start_state["message"])
         try:
             with socket.create_connection(("127.0.0.1",8777),timeout=.4):

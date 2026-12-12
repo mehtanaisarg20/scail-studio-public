@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "policy": "SCAIL setup discovers and links existing tools. It does not download model weights, engine repositories, or duplicate Python environments.",
+  "assets": [
+    {
+      "id": "wan2gp-runtime",
+      "required": true,
+      "source": "https://github.com/deepbeepmeep/Wan2GP",
+      "license": "WanGP Community License 2.0; third-party components and models retain their own licenses",
+      "licenseUrl": "https://github.com/deepbeepmeep/Wan2GP/blob/main/LICENSE.txt",
+      "install": "User-managed existing installation; setup links its source and existing Python environment",
+      "models": "Use the model store configured by Wan2GP; never copied or downloaded by SCAIL setup"
+    },
+    {
+      "id": "comfyui-optional",
+      "required": false,
+      "source": "https://github.com/Comfy-Org/ComfyUI",
+      "license": "GPL-3.0",
+      "licenseUrl": "https://github.com/Comfy-Org/ComfyUI/blob/master/LICENSE",
+      "install": "Optional user-managed existing installation; linked only when supplied and never started by SCAIL setup"
+    },
+    {
+      "id": "ffmpeg-tools",
+      "required": true,
+      "source": "https://ffmpeg.org/download.html",
+      "license": "FFmpeg build configuration varies; verify the license of the existing binary build",
+      "install": "Reuse ffmpeg.exe and ffprobe.exe from PATH or an existing installation"
+    },
+    {
+      "id": "android-sdk",
+      "required": false,
+      "source": "https://developer.android.com/studio",
+      "license": "Android SDK terms apply",
+      "install": "Use an existing Android SDK for Android builds; setup does not install SDK packages"
+    }
+  ]
+}

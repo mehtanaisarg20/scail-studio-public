@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$portPath = 'G:\SCAILStudio\companion-port.txt'
+$repoRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
+$portPath = Join-Path $repoRoot 'companion-port.txt'
 if (-not (Test-Path -LiteralPath $portPath)) { Write-Output 'No companion port record. Nothing stopped.'; exit 0 }
 $port = [int](Get-Content -LiteralPath $portPath -Raw).Trim()
 $listeners = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
@@ -7,10 +8,11 @@ if (-not $listeners) { Write-Output 'Companion is not listening.'; exit 0 }
 $owned = $false
 foreach ($listener in $listeners) {
     $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
-    if ($process -and $process.CommandLine -match 'G:\\SCAILStudio\\pc\\run\.py') { $owned = $true }
+    $entryPoint = [regex]::Escape((Join-Path $repoRoot 'pc\run.py'))
+    if ($process -and $process.CommandLine -match $entryPoint) { $owned = $true }
 }
 if (-not $owned) { throw "Port $port is owned by another application; refusing to stop it." }
-$tokenPath = 'G:\SCAILStudio\pairing-token.txt'
+$tokenPath = Join-Path $repoRoot 'pairing-token.txt'
 if (-not (Test-Path -LiteralPath $tokenPath)) { throw 'Pairing token missing; use the project process manager to stop this service safely.' }
 $headers = @{'X-Scail-Token'=(Get-Content -LiteralPath $tokenPath -Raw).Trim()}
 $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/v1/control/stop" -Headers $headers -TimeoutSec 5

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "studioRoot": "<repository folder>",
+  "dataRoot": "<private SCAIL data folder>",
+  "wan2gpRoot": "<existing Wan2GP install folder>",
+  "wan2gpPython": "<existing Wan2GP Python interpreter>",
+  "comfyUiRoot": "<optional existing ComfyUI install folder>",
+  "comfyUiExecutable": "<optional ComfyUI.exe>",
+  "ffmpeg": "<existing ffmpeg.exe>",
+  "ffprobe": "<existing ffprobe.exe>",
+  "faceForgeBridgeRoot": "<optional existing FaceForge bridge>",
+  "faceForgeModels": "<optional existing FaceForge models>",
+  "upscaleRoot": "<optional existing upscaler>",
+  "upscaleWorker": "<optional existing video upscaler worker>",
+  "gpuLeasePath": "<shared GPU lock path>",
+  "companionPort": 8766,
+  "tailnetUrl": "<filled by Tailscale setup when available>"
+}

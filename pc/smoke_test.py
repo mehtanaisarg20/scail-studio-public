@@ -8,7 +8,7 @@ import server as service
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(dir=r"G:\SCAILStudio\temp") as temp:
+    with tempfile.TemporaryDirectory(prefix="scail-smoke-") as temp:
         service.DATA = Path(temp)
         service.DB = service.DATA / "smoke.sqlite3"
         service.TOKEN = "smoke-test-token"

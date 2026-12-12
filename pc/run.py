@@ -5,7 +5,7 @@ from pathlib import Path
 import uvicorn
 import msvcrt
 
-ROOT=Path(r"G:\SCAILStudio")
+ROOT=Path(__file__).resolve().parents[1]
 ROOT.mkdir(parents=True,exist_ok=True)
 import sys
 sys.path.insert(0,str(ROOT))
@@ -41,7 +41,7 @@ else:
     raise SystemExit("No available SCAIL Studio companion port in 8765-8780")
 (ROOT/"companion-port.txt").write_text(str(port),encoding="ascii")
 print(f"SCAIL Studio Companion listening on 0.0.0.0:{port}",flush=True)
-print("Pairing token: G:\\SCAILStudio\\pairing-token.txt",flush=True)
+print(f"Pairing token: {ROOT / 'pairing-token.txt'}",flush=True)
 try:
     from pc.server import app
     server=uvicorn.Server(uvicorn.Config(app,host="0.0.0.0",port=port,workers=1,log_level="info"))
