@@ -31,6 +31,21 @@ class MaskFlowTests(unittest.TestCase):
         self.client=TestClient(server.app)
         self.headers={"X-Scail-Token":server.TOKEN,"X-Scail-Video-Revision":server.video_revision(server.get_project("test"))}
 
+    def test_companion_restart_rejects_active_jobs_and_schedules_supervised_idle_restart(self):
+        with server.db() as conn:
+            conn.execute("INSERT INTO jobs(id,project_id,kind,status,created,stage,message,settings) VALUES('active','test','render','running',1,'render','busy','{}')")
+        rejected=self.client.post("/api/v1/control/restart",headers={"X-Scail-Token":server.TOKEN})
+        self.assertEqual(rejected.status_code,409)
+        self.assertIn("active or queued",rejected.text)
+        with server.db() as conn: conn.execute("UPDATE jobs SET status='complete' WHERE id='active'")
+        server.app.state.uvicorn_server=types.SimpleNamespace(should_exit=False)
+        with patch.object(server.subprocess,"Popen") as spawn, patch.object(server.threading,"Timer") as timer:
+            response=self.client.post("/api/v1/control/restart",headers={"X-Scail-Token":server.TOKEN})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertTrue(response.json()["restarting"])
+        self.assertTrue(Path(spawn.call_args.args[0][1]).name=="restart_supervisor.py")
+        timer.assert_called_once()
+
     def test_sam3_target_mask_does_not_follow_returned_object_order_or_area(self):
         palette=np.array([[0,0,255]],dtype=np.uint8)
         color_map={1:(0,0,255)}
@@ -103,11 +118,11 @@ class MaskFlowTests(unittest.TestCase):
         target[220:260,188:228]=True
         unrelated=np.ones((480,832),dtype=bool)
         class Predictor:
-            def __init__(self): self.add_prompt=None
+            def __init__(self): self.requests=[]
             def handle_request(self,request):
                 if request["type"]=="start_session": return {"session_id":"ref-session"}
                 if request["type"]=="add_prompt":
-                    self.add_prompt=request
+                    self.requests.append(request)
                     return {"outputs":{"out_obj_ids":np.array([2,1]),"out_binary_masks":np.stack([unrelated,target])}}
                 return {"is_success":True}
             def shutdown(self): pass
@@ -124,10 +139,19 @@ class MaskFlowTests(unittest.TestCase):
              patch("preprocessing.sam3.preprocessor._load_predictor",return_value=predictor), \
              patch("preprocessing.sam3.preprocessor.encode_sam3_keyword_prompts",return_value={"<text placeholder>":{}}):
             server.run_reference_prepare("reference-correction-test-job","test",args)
-        self.assertEqual(predictor.add_prompt["points"].dtype,torch.float32)
-        self.assertEqual(predictor.add_prompt["points"].tolist(),[[.25,.5],[.75,.5]])
-        self.assertEqual(predictor.add_prompt["point_labels"].tolist(),[1,0])
-        self.assertTrue(predictor.add_prompt["rel_coordinates"])
+        self.assertEqual(len(predictor.requests),3)
+        self.assertEqual(predictor.requests[0]["text"],"person")
+        self.assertNotIn("points",predictor.requests[0])
+        correction=predictor.requests[1]
+        self.assertEqual(correction["points"].dtype,torch.float32)
+        self.assertEqual(correction["points"].tolist(),[[.25,.5]])
+        self.assertEqual(correction["point_labels"].tolist(),[1])
+        self.assertTrue(correction["rel_coordinates"])
+        self.assertEqual(correction["obj_id"],1)
+        self.assertTrue(correction["clear_old_points"])
+        self.assertEqual(predictor.requests[2]["point_labels"].tolist(),[0])
+        self.assertFalse(predictor.requests[2]["clear_old_points"])
+        self.assertEqual(predictor.requests[2]["obj_id"],1)
         artifact=server.get_prepared_reference(artifact_id,"test")
         self.assertTrue(artifact["transform"]["sourcePreviewSha256"])
         self.assertTrue(artifact["transform"]["editableMaskSha256"])
@@ -146,6 +170,23 @@ class MaskFlowTests(unittest.TestCase):
         self.assertEqual(downloaded_mask.status_code,200)
         self.assertFalse(downloaded_source.content.startswith(b"SCAILENC"))
         self.assertFalse(downloaded_mask.content.startswith(b"SCAILENC"))
+
+    def test_reference_correction_selects_seed_instance_by_include_not_output_order(self):
+        outputs={"out_obj_ids":np.array([42,7]),"out_binary_masks":np.stack([
+            np.pad(np.ones((20,20),dtype=bool),((0,60),(0,100))),
+            np.pad(np.ones((20,20),dtype=bool),((40,20),(70,30)))])}
+        points=[{"x":.72,"y":.52,"label":1},{"x":.2,"y":.2,"label":0}]
+        self.assertEqual(server.sam3_reference_target_object_id(outputs,points,80,120),7)
+
+    def test_reference_mask_cleanup_fills_micro_holes_but_keeps_exclude_anchor_open(self):
+        mask=np.zeros((80,120,3),dtype=np.uint8);mask[10:70,20:100]=(0,0,255)
+        mask[30:33,40:43]=0
+        mask[25,60]=0
+        mask[4,4]=(0,0,255)
+        cleaned=server.sam3_clean_reference_correction_mask(mask,[{"x":.5,"y":.32,"label":0}])
+        self.assertTrue(np.all(cleaned[31,41]==(0,0,255)))
+        self.assertTrue(np.all(cleaned[25,60]==(0,0,0)))
+        self.assertTrue(np.all(cleaned[4,4]==(0,0,0)))
 
     def test_sam3_anchor_validation_allows_only_small_raster_boundary_tolerance(self):
         import numpy as np

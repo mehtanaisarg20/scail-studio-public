@@ -629,6 +629,8 @@ private fun SCAILStudioApp() {
   val resultPreviewBitmaps=remember { mutableStateMapOf<String,List<Pair<Double,android.graphics.Bitmap>>>() }
   val createListState=rememberLazyListState()
   var showConnection by remember { mutableStateOf(false) }
+  var companionRestarting by remember { mutableStateOf(false) }
+  var companionRestartMessage by remember { mutableStateOf("") }
   var projectId by remember { mutableStateOf(prefs.getString("projectId", "") ?: "") }
   var qwenFrameRotation by remember(projectId) { mutableIntStateOf(prefs.getInt("qwenRotation:$projectId",0)) }
   var projectName by remember { mutableStateOf(prefs.getString("projectName","SCAIL project") ?: "SCAIL project") }
@@ -2960,6 +2962,22 @@ private fun SCAILStudioApp() {
       OutlinedTextField(endpoint,{endpoint=it},label={Text("Companion URL")},singleLine=true)
       OutlinedTextField(token,{token=it},label={Text("Pairing token")},singleLine=true)
       Text("Background connection: ${prefs.getString("backgroundConnectionState","stopped")}. SCAIL keeps a visible Android notification and retries while minimized.",style=MaterialTheme.typography.bodySmall)
+      if(companionRestartMessage.isNotBlank()) Text(companionRestartMessage,style=MaterialTheme.typography.bodySmall,color=if(companionRestarting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+      OutlinedButton(enabled=!companionRestarting && endpoint.isNotBlank() && token.isNotBlank() && activeJob.isBlank(),onClick={
+        companionRestarting=true;companionRestartMessage="Checking that the PC is idle…"
+        scope.launch {
+          try {
+            val response=withContext(Dispatchers.IO){StudioApi.json(endpoint,token,"POST","/api/v1/control/restart",null)}
+            companionRestartMessage=response.optString("message","Restart requested")
+            prefs.edit().putString("backgroundConnectionState","reconnecting").putLong("backgroundConnectionCheckedAt",System.currentTimeMillis()).apply()
+            BackgroundSyncService.startConnectionWatch(context)
+            serverState="PC companion restarting…"
+            showConnection=false
+          } catch(e:Exception) {
+            companionRestartMessage=e.message?.take(220) ?: "Restart failed; the companion is still running."
+          } finally { companionRestarting=false }
+        }
+      }) { if(companionRestarting) CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp) else Text("Restart PC companion") }
       TextButton(onClick={val launch=context.packageManager.getLaunchIntentForPackage("com.tailscale.ipn");if(launch!=null)context.startActivity(launch)else status="Install or open Tailscale, then reconnect."}){Text("Open Tailscale")}
       if(prefs.getBoolean("backgroundConnectionEnabled",false)) TextButton(onClick={BackgroundSyncService.stopConnectionWatch(context);serverState="Background connection stopped"}){Text("Stop background connection")}
     }},

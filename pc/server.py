@@ -37,7 +37,7 @@ ROOT = Path(r"G:\SCAILStudio")
 DATA = Path(r"G:\APks\SCAILStudio")
 LOGS = DATA / "logs"
 DB = DATA / "studio.sqlite3"
-TEST_APK = DATA / "SCAIL-Studio-v1.9.61-original-reference-fix.apk"
+TEST_APK = DATA / "SCAIL-Studio-v1.9.62-companion-restart.apk"
 TEST_APK_DOWNLOAD_TOKEN = DATA / "test-candidate" / "download-id.txt"
 DELIVERY_ROOT = DATA / "My Videos"
 PRIVATE_MEDIA_WORK = DATA / "private-work"
@@ -1498,6 +1498,87 @@ def sam3_reference_point_payload(points: list[dict[str, Any]], torch_module):
     return sam3_native_point_payload(coords,labels,torch_module)
 
 
+def sam3_reference_target_object_id(outputs: dict[str, Any], points: list[dict[str, Any]], height: int, width: int) -> int:
+    """Bind reference corrections to the detected person nearest the Include anchors.
+
+    SAM3 may return several instances and their order is not stable. Choose by
+    prompt geometry, never by list position or largest-area fallback.
+    """
+    import numpy as np
+    from PIL import Image
+    from preprocessing.sam3.preprocessor import _to_numpy
+
+    if not isinstance(outputs,dict) or outputs.get("out_binary_masks") is None or outputs.get("out_obj_ids") is None:
+        raise RuntimeError("SAM3 did not return identified person masks for reference correction. Rebuild the reference mask and try again.")
+    masks=_to_numpy(outputs["out_binary_masks"])
+    if masks.ndim==2: masks=masks[None]
+    elif masks.ndim==4 and masks.shape[1]==1: masks=masks[:,0]
+    elif masks.ndim>3: masks=masks.reshape((-1,*masks.shape[-2:]))
+    ids=_to_numpy(outputs["out_obj_ids"]).reshape(-1)
+    if len(ids)!=len(masks) or not len(masks):
+        raise RuntimeError("SAM3 returned inconsistent person identities for reference correction. Rebuild the reference mask and try again.")
+    includes=[p for p in points if int(p.get("label",1))==1]
+    excludes=[p for p in points if int(p.get("label",1))==0]
+    if not includes:
+        raise ValueError("Add at least one Include mark so reference corrections can target the intended person.")
+
+    def pixel(point):
+        return (min(width-1,max(0,int(round(float(point["x"])*(width-1))))),
+                min(height-1,max(0,int(round(float(point["y"])*(height-1))))))
+    include_xy=[pixel(p) for p in includes]; exclude_xy=[pixel(p) for p in excludes]
+    scored=[]
+    for index,(object_id,raw) in enumerate(zip(ids,masks)):
+        binary=np.asarray(raw).astype(bool)
+        if binary.shape!=(height,width):
+            binary=np.asarray(Image.fromarray(binary.astype(np.uint8)*255).resize((width,height),Image.Resampling.NEAREST))>0
+        if not binary.any():
+            continue
+        # A two-pixel tolerance handles raster-edge rounding; distances resolve
+        # include points that intentionally add a small area beyond the seed.
+        import cv2
+        distance=cv2.distanceTransform((~binary).astype(np.uint8),cv2.DIST_L2,3)
+        include_hits=sum(bool(binary[max(0,y-2):min(height,y+3),max(0,x-2):min(width,x+3)].any()) for x,y in include_xy)
+        exclude_hits=sum(bool(binary[y,x]) for x,y in exclude_xy)
+        distance_sum=sum(float(distance[y,x]) for x,y in include_xy)
+        scored.append(((include_hits,-exclude_hits,-distance_sum,int(binary.sum()),-index),int(object_id)))
+    if not scored:
+        raise RuntimeError("SAM3 found no usable person mask to refine. Rebuild the reference mask and try again.")
+    return max(scored,key=lambda item:item[0])[1]
+
+
+def sam3_clean_reference_correction_mask(mask_rgb: Any, points: list[dict[str, Any]], max_hole_area: int = 64,
+                                         max_speckle_area: int = 16):
+    """Clean only tiny mask defects, while preserving every Include/Exclude click."""
+    import cv2
+    import numpy as np
+    if mask_rgb.ndim!=3 or mask_rgb.shape[2]!=3:
+        return mask_rgb
+    height,width=mask_rgb.shape[:2]
+    selected=((mask_rgb[:,:,2]>0)&(mask_rgb[:,:,2]>mask_rgb[:,:,0])).astype(np.uint8)
+    if not selected.any(): return mask_rgb
+    def points_honored(candidate):
+        rgb=np.zeros((height,width,3),dtype=np.uint8);rgb[candidate!=0]=(0,0,255)
+        return all(sam3_anchor_is_honored(rgb,p,lambda x,y:(x,y)) for p in points)
+
+    # Fill only enclosed pinholes, never exterior background. Point anchors are
+    # checked after each component so a deliberate Exclude hole stays open.
+    count,labels,stats,_=cv2.connectedComponentsWithStats(1-selected,connectivity=8)
+    for component in range(1,count):
+        x,y,w,h,area=stats[component]
+        if area<=max_hole_area and x>0 and y>0 and x+w<width and y+h<height:
+            candidate=selected.copy();candidate[labels==component]=1
+            if points_honored(candidate): selected=candidate
+    # Drop only tiny isolated speckles and retain any component carrying an
+    # Include anchor. This is analogous to SAM's optional sprinkle cleanup.
+    count,labels,stats,_=cv2.connectedComponentsWithStats(selected,connectivity=8)
+    for component in range(1,count):
+        if int(stats[component,cv2.CC_STAT_AREA])>max_speckle_area: continue
+        candidate=selected.copy();candidate[labels==component]=0
+        if points_honored(candidate): selected=candidate
+    cleaned=np.zeros_like(mask_rgb);cleaned[selected!=0]=(0,0,255)
+    return cleaned
+
+
 def sam3_enable_native_refinement(predictor) -> None:
     """Allow this predictor's interactive decoder to consume previous mask logits."""
     tracker = getattr(getattr(predictor, "model", None), "tracker", None)
@@ -2808,21 +2889,40 @@ def run_reference_prepare(job_id: str,project_id: str,args: dict[str,Any]) -> No
         reporter.update("segmenting-reference",.08,f"Preparing {width}×{height} reference · segmenting the visible person")
         if str(WANGP) not in sys.path: sys.path.insert(0,str(WANGP))
         with wan_generation_lock(args.get("_clientOrigin"),job_id,"Reference preparation"):
+            correction_object_id=None
             if corrections:
                 from preprocessing.sam3.preprocessor import _load_predictor
                 import torch
                 import numpy as np
                 predictor=_load_predictor(include_text_encoder=True,postprocess_batch_size=1,use_batched_grounding=False,
                                           trim_past_non_cond_mem_for_eval=True,manual_model_loading=False)
+                sam3_enable_native_refinement(predictor)
                 frame=np.asarray(canvas,dtype=np.uint8)
                 sid=predictor.handle_request({"type":"start_session","resource_path":[Image.fromarray(frame)],
                     "offload_video_to_cpu":True,"offload_state_to_cpu":True,"cache_frame_outputs":False})["session_id"]
                 try:
-                    point_tensor,label_tensor=sam3_reference_point_payload(corrections,torch)
-                    response=predictor.handle_request({"type":"add_prompt","session_id":sid,"frame_index":0,"points":point_tensor,
-                        "point_labels":label_tensor,"rel_coordinates":True,"clear_old_points":True,"obj_id":1})
-                    mask_rgb=sam3_selected_object_mask(response.get("outputs"),1,height,width,
-                        np.array([[0,0,255]],dtype=np.uint8),{1:(0,0,255)})
+                    # Seed the interactive mask with the same detected-person task
+                    # used by automatic preparation. Starting with points alone
+                    # discards the good automatic silhouette and makes additions
+                    # fragmented or incomplete.
+                    reporter.update("segmenting-reference",.28,"Detecting the person before applying your mask corrections")
+                    seed_response=predictor.handle_request({"type":"add_prompt","session_id":sid,"frame_index":0,"text":"person"})
+                    correction_object_id=sam3_reference_target_object_id(seed_response.get("outputs"),corrections,height,width)
+                    seed_mask=sam3_selected_object_mask(seed_response.get("outputs"),correction_object_id,height,width,
+                        np.array([[0,0,255]],dtype=np.uint8),{correction_object_id:(0,0,255)})
+                    if not np.any(seed_mask[:,:,2]>seed_mask[:,:,0]):
+                        raise RuntimeError("SAM3 could not initialize the selected person mask for correction. Reposition an Include point on the intended person and retry.")
+                    reporter.update("segmenting-reference",.62,"Refining the detected person with your Include and Exclude marks")
+                    # Apply clicks in order so SAM3 can refine the prior mask
+                    # logits at each interaction. Replacing all clicks in one
+                    # request loses the incremental interaction history.
+                    for index,point in enumerate(corrections):
+                        point_tensor,label_tensor=sam3_reference_point_payload([point],torch)
+                        response=predictor.handle_request({"type":"add_prompt","session_id":sid,"frame_index":0,"points":point_tensor,
+                            "point_labels":label_tensor,"rel_coordinates":True,"clear_old_points":index==0,"obj_id":correction_object_id})
+                        mask_rgb=sam3_selected_object_mask(response.get("outputs"),correction_object_id,height,width,
+                            np.array([[0,0,255]],dtype=np.uint8),{correction_object_id:(0,0,255)})
+                    mask_rgb=sam3_clean_reference_correction_mask(mask_rgb,corrections)
                     reporter.update("segmenting-reference",.84,"Applying your Include and Exclude corrections")
                 finally:
                     try: predictor.handle_request({"type":"close_session","session_id":sid,"run_gc_collect":True})
@@ -2859,6 +2959,7 @@ def run_reference_prepare(job_id: str,project_id: str,args: dict[str,Any]) -> No
         Image.fromarray(mask_rgb,"RGB").save(mask_out)
         transform.update({"foregroundFraction":fraction,"foregroundColor":[0,0,255],"backgroundColor":[0,0,0],
                           "correctionPoints":corrections,"sourcePreviewSha256":source_preview_sha,
+                          "correctionTargetObjectId":correction_object_id,
                           "sourcePreviewCipherSha256":file_hash(source_preview_out),"editableMaskSha256":editable_mask_sha,
                           "editableMaskCipherSha256":file_hash(editable_mask_out),"sourceScaleMatch":scale_match})
         reporter.update("saving-reference",.95,"Saving the exact image and semantic mask for approval")
@@ -3786,6 +3887,28 @@ def stop_companion(x_scail_token: str | None=Header(default=None)):
     if server is None: raise HTTPException(503,"Graceful stop is unavailable for this server launch")
     threading.Timer(.35,setattr,args=(server,"should_exit",True)).start()
     return {"ok":True,"message":"Companion shutdown requested; no jobs were active"}
+
+
+@app.post("/api/v1/control/restart")
+def restart_companion(x_scail_token: str | None=Header(default=None)):
+    """Gracefully stop this idle server, then let a detached supervisor relaunch run.bat."""
+    authenticate(x_scail_token)
+    with db() as conn:
+        active=int(conn.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running','queued','interrupted')").fetchone()[0])
+    if active:
+        raise HTTPException(409,f"Companion has {active} active or queued job(s); let them finish before restarting")
+    server=getattr(app.state,"uvicorn_server",None)
+    if server is None: raise HTTPException(503,"Graceful restart is unavailable for this server launch")
+    supervisor=Path(__file__).with_name("restart_supervisor.py")
+    if not supervisor.is_file(): raise HTTPException(503,"Restart supervisor is missing; start the companion with run.bat")
+    flags=getattr(subprocess,"DETACHED_PROCESS",0x00000008)|getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0x00000200)
+    try:
+        subprocess.Popen([sys.executable,str(supervisor)],cwd=str(ROOT),stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags,close_fds=True)
+    except OSError as exc:
+        raise HTTPException(503,f"Could not start the restart supervisor: {exc}")
+    threading.Timer(.5,setattr,args=(server,"should_exit",True)).start()
+    return {"ok":True,"restarting":True,"message":"SCAIL is restarting; reconnect in a few seconds."}
 
 
 @app.get("/health")

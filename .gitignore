@@ -1,6 +1,7 @@
 # Android and Gradle local state
 /.gradle/
 /.gradle-user-home/
+/.gradle-cache/
 /.android/
 /.idea/
 /graphify-out/
