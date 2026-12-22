@@ -13,12 +13,6 @@ SCAIL Studio is an Android controller and Windows companion for local video-pers
 
 For automated setup, inspect the PC first and run `./setup.ps1 -Auto`; specify `-Wan2GPPath` (and optionally `-ComfyUIPath`) when auto-detection finds multiple installs. `./setup.ps1 -DetectOnly` reports detected installs without changing files. `./install.bat -NoStart` saves configuration without starting/restarting the companion.
 
-## Give Codex this repository
-
-Use this prompt after opening the repository in Codex:
-
-[Personal setup prompt removed]
-
 ## Runtime roles
 
 - **Wan2GP** is required for SCAIL video generation and SAM3 tracking.
@@ -31,6 +25,8 @@ Local paths live in ignored `pc/runtime-config.json`; `pc/runtime-config.example
 ## Development
 
 Use the existing Java 17 and Android SDK installation:
+
+Debug builds use the local Android debug keystore by default. To update an existing installation signed with a different Android debug keystore, set `SCAIL_DEBUG_KEYSTORE` to that keystore's path before building. Keep the keystore outside the repository.
 
 ```powershell
 ./gradlew.bat testDebugUnitTest

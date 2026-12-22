@@ -16,17 +16,11 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
-  signingConfigs {
-    create("installedLineage") {
-      // Keep updates on the certificate already used by the installed app and distributed APK.
-      storeFile = file("debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
+  val existingDebugKeystore = System.getenv("SCAIL_DEBUG_KEYSTORE")
+  if (!existingDebugKeystore.isNullOrBlank()) {
+    signingConfigs.getByName("debug").storeFile = file(existingDebugKeystore)
   }
   buildTypes {
-    debug { signingConfig = signingConfigs.getByName("installedLineage") }
     release {
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

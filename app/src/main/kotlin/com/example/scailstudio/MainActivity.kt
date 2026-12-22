@@ -76,7 +76,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.InetSocketAddress
 import java.net.HttpURLConnection
 import java.net.Socket
 import java.net.UnknownHostException
@@ -89,10 +88,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLParameters
-import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
-import javax.net.ssl.SSLSocketFactory
 import java.util.UUID
 
 private data class FaceCandidate(val candidateId:String,val slotId:Int,val frameNumber:Int,val timestampSeconds:Double,val confidence:Double,val bitmap:android.graphics.Bitmap)
@@ -290,12 +286,6 @@ private data class TapPoint(val frame: Int, val x: Float, val y: Float, val incl
 }
 
 internal object StudioApi {
-  // Compatibility fallback for the original workstation only. New installations
-  // use the setup-generated Tailscale DNS URL and ordinary certificate validation.
-  private const val LEGACY_TAILNET_HOST = "example.invalid"
-  private const val LEGACY_TAILNET_IPV4 = "192.0.2.1"
-  private data class RawHttpResponse(val status: Int, val headers: Map<String,String>, val body: ByteArray)
-
   private fun responseError(code:Int,bytes:ByteArray):IllegalStateException {
     val raw=bytes.decodeToString()
     val parsed=runCatching { JSONObject(raw) }.getOrNull()
@@ -319,79 +309,9 @@ internal object StudioApi {
     return action(URL(clean + route).openConnection() as HttpURLConnection)
   }
 
-  private fun readHttpLine(input: java.io.InputStream): String {
-    val line=ByteArrayOutputStream()
-    var previous=-1
-    while(true) {
-      val value=input.read()
-      if(value<0)throw java.io.EOFException("Unexpected EOF in HTTPS response headers")
-      if(previous==13 && value==10)break
-      if(previous>=0)line.write(previous)
-      previous=value
-    }
-    return line.toByteArray().toString(Charsets.ISO_8859_1)
-  }
-
-  private fun readExact(input: java.io.InputStream, count: Int): ByteArray {
-    val bytes=ByteArray(count);var offset=0
-    while(offset<count){val n=input.read(bytes,offset,count-offset);if(n<0)throw java.io.EOFException("Truncated HTTPS response body");offset+=n}
-    return bytes
-  }
-
-  private fun readChunked(input: java.io.InputStream): ByteArray {
-    val body=ByteArrayOutputStream()
-    while(true){
-      val size=readHttpLine(input).substringBefore(';').trim().toInt(16)
-      if(size==0){while(readHttpLine(input).isNotEmpty()){};break}
-      body.write(readExact(input,size));readExact(input,2)
-    }
-    return body.toByteArray()
-  }
-
-  private fun requestViaTailnetIp(base: String, route: String, token: String, method: String, body: ByteArray?,
-                                  contentType: String, extra: Map<String,String>): RawHttpResponse {
-    val parsed=Uri.parse(base.trim().trimEnd('/'))
-    val host=parsed.host ?: throw IllegalStateException("Tailscale HTTPS address has no hostname")
-    val port=parsed.port.takeIf{it>0} ?: 443
-    val raw=Socket()
-    raw.connect(InetSocketAddress(LEGACY_TAILNET_IPV4,port),15000)
-    val tls=(SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw,host,port,true) as SSLSocket
-    try {
-      val sslParameters: SSLParameters=tls.sslParameters
-      sslParameters.serverNames=listOf(javax.net.ssl.SNIHostName(host))
-      tls.sslParameters=sslParameters
-      tls.soTimeout=60000
-      tls.startHandshake()
-      if(!HttpsURLConnection.getDefaultHostnameVerifier().verify(host,tls.session))
-        throw SSLPeerUnverifiedException("The tailnet certificate does not match $host")
-      val output=java.io.BufferedOutputStream(tls.outputStream)
-      val target=if(route.startsWith("/"))route else "/$route"
-      fun sendHeader(name:String,value:String){output.write("$name: $value\r\n".toByteArray(Charsets.ISO_8859_1))}
-      output.write("$method $target HTTP/1.1\r\n".toByteArray(Charsets.ISO_8859_1))
-      sendHeader("Host",if(port==443)host else "$host:$port")
-      sendHeader("X-Scail-Token",token);sendHeader("X-Scail-Client","android");sendHeader("Accept","application/json");sendHeader("Connection","close")
-      extra.forEach{(name,value)->sendHeader(name,value)}
-      if(body!=null)sendHeader("Content-Type",contentType)
-      sendHeader("Content-Length",(body?.size ?: 0).toString())
-      output.write("\r\n".toByteArray(Charsets.ISO_8859_1));body?.let{output.write(it)};output.flush()
-      val input=java.io.BufferedInputStream(tls.inputStream)
-      val statusLine=readHttpLine(input)
-      val status=statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: throw IllegalStateException("Invalid HTTPS response: $statusLine")
-      val headers=mutableMapOf<String,String>()
-      while(true){val line=readHttpLine(input);if(line.isEmpty())break;val split=line.indexOf(':');if(split>0)headers[line.substring(0,split).trim().lowercase()]=line.substring(split+1).trim()}
-      val response=when{
-        headers["transfer-encoding"]?.contains("chunked",true)==true -> readChunked(input)
-        headers["content-length"]?.toIntOrNull()!=null -> readExact(input,headers.getValue("content-length").toInt())
-        else -> input.readBytes()
-      }
-      return RawHttpResponse(status,headers,response)
-    } finally { tls.close() }
-  }
-
   fun request(base: String, token: String, method: String, route: String, body: ByteArray? = null,
               contentType: String = "application/json", extra: Map<String, String> = emptyMap()): ByteArray {
-    try {
-      return withConnection(base,route){connection ->
+    return withConnection(base,route){connection ->
         connection.connectTimeout=15000;connection.readTimeout=60000;connection.requestMethod=method
         connection.setRequestProperty("X-Scail-Token",token);connection.setRequestProperty("X-Scail-Client","android");connection.setRequestProperty("Accept","application/json")
         extra.forEach{(k,v)->connection.setRequestProperty(k,v)}
@@ -401,14 +321,8 @@ internal object StudioApi {
         if(code !in 200..299)throw responseError(code,bytes)
         bytes
       }
-    } catch(e:UnknownHostException) {
-      val parsed=Uri.parse(base.trim().trimEnd('/'))
-      if(!parsed.scheme.equals("https",true) || !parsed.host.equals(LEGACY_TAILNET_HOST,true) || parsed.port<=0)throw e
-      val response=requestViaTailnetIp(base,route,token,method,body,contentType,extra)
-      if(response.status !in 200..299)throw responseError(response.status,response.body)
-      return response.body
-    }
   }
+
   fun json(base: String, token: String, method: String, route: String, payload: JSONObject? = null): JSONObject {
     val data = payload?.toString()?.toByteArray(Charsets.UTF_8)
     return JSONObject(request(base, token, method, route, data).decodeToString())
@@ -500,8 +414,7 @@ internal object StudioApi {
       }
       return file
     }
-    try {
-      return withConnection(base,route) { c ->
+    return withConnection(base,route) { c ->
         c.connectTimeout=15000;c.readTimeout=120000;c.setRequestProperty("X-Scail-Token",token);c.setRequestProperty("X-Scail-Client","android")
         val offset=if(target.isFile)target.length() else 0L
         if(offset>0)c.setRequestProperty("Range","bytes=$offset-")
@@ -514,30 +427,8 @@ internal object StudioApi {
         c.inputStream.use{input->FileOutputStream(target,append).use{out->val buf=ByteArray(1024*1024);var n:Int;while(input.read(buf).also{n=it}>0){out.write(buf,0,n);total+=n;onBytes(total,length)}}}
         c.disconnect();verified(target)
       }
-    } catch(e:UnknownHostException) {
-      val parsed=Uri.parse(base.trim().trimEnd('/'))
-      if(!parsed.scheme.equals("https",true)||!parsed.host.equals(LEGACY_TAILNET_HOST,true)||parsed.port<=0)throw e
-      var offset=if(target.isFile)target.length() else 0L
-      val chunkSize=8*1024*1024
-      while(true) {
-        val end=offset+chunkSize-1
-        val response=requestViaTailnetIp(base,route,token,"GET",null,"application/json",mapOf("Range" to "bytes=$offset-$end"))
-        if(response.status==416 && offset>0)break
-        if(response.status !in listOf(200,206))throw IllegalStateException("Download failed HTTP ${response.status}: ${response.body.decodeToString().take(500)}")
-        if(response.status==200) {
-          FileOutputStream(target,false).use{it.write(response.body)}
-          onBytes(response.body.size.toLong(),response.body.size.toLong());return verified(target)
-        }
-        if(response.body.isEmpty())break
-        val total=response.headers["content-range"]?.substringAfterLast('/')?.toLongOrNull() ?: -1L
-        FileOutputStream(target,offset>0).use{it.write(response.body)}
-        offset+=response.body.size;onBytes(offset,total)
-        if(total>0 && offset>=total)break
-        if(response.body.size<chunkSize)break
-      }
-      return verified(target)
-    }
   }
+
   fun encodePath(value: String) = URLEncoder.encode(value, "UTF-8")
 }
 
